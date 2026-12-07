@@ -60,5 +60,24 @@
     <string name="home_streak_label_one">%1$d day</string>
     <string name="home_streak_label_many">%1$d days</string>
     <string name="home_streak_description">Streak: %1$s</string>
+    <!--
+        App updates (manual check only).
+
+        The strings deliberately promise nothing beyond a check: there is no
+        download or install step behind this card in this build, so no label
+        here may offer one.
+    -->
+    <string name="update_title">App updates</string>
+    <string name="update_check_button">Check for updates</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_up_to_date">You\'re up to date.</string>
+    <string name="update_available_title">Version %1$s is available</string>
+    <string name="update_try_again">Try again in %1$ds</string>
+    <string name="update_last_checked">Last checked %1$s</string>
+    <string name="update_failed_network">Couldn\'t check for updates. Check your connection and try again.</string>
+    <string name="update_failed_rate_limited">GitHub is busy right now. Try again later.</string>
+    <string name="update_failed_server">The update service isn\'t responding right now. Try again later.</string>
+    <string name="update_failed_invalid_release">This release\'s update information couldn\'t be read.</string>
+    <string name="update_failed_unknown">Couldn\'t check for updates right now. Try again later.</string>
 </resources>
 

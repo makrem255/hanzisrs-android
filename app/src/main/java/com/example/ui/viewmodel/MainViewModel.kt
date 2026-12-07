@@ -33,6 +33,11 @@ import com.example.data.review.ReviewDeckChoice
 import com.example.data.review.pickRandomWord
 import com.example.data.review.updateRecentHistory
 import com.example.data.settings.UiPreferencesStore
+import com.example.data.update.GitHubReleaseClient
+import com.example.data.update.SharedPreferencesUpdateCheckStore
+import com.example.data.update.SystemUpdateClock
+import com.example.data.update.UpdateCheckStore
+import com.example.data.update.UpdateDiscovery
 import com.example.data.srs.ReviewDeckState
 import com.example.data.srs.SrsRating
 import com.example.util.NotificationHelper
@@ -137,6 +142,25 @@ sealed class RandomReviewUiState {
 // leaving the compiler warning in place.
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    /**
+     * Test seam for update checking, set only by the secondary constructor.
+     *
+     * The primary `(Application)` constructor is deliberately unchanged: the
+     * default ViewModel factory instantiates AndroidViewModels by reflecting
+     * for exactly that public constructor. The secondary constructor below
+     * lets a test hand in an [UpdateCheckController] built on fakes without
+     * any dependency-injection framework, and it is the only writer of this
+     * field — after construction it never changes.
+     */
+    private var injectedUpdateCheckController: UpdateCheckController? = null
+
+    internal constructor(
+        application: Application,
+        updateCheckController: UpdateCheckController,
+    ) : this(application) {
+        injectedUpdateCheckController = updateCheckController
+    }
     private val database = AppDatabase.getDatabase(application)
     // The session store is what lets the learner stay signed in across launches. It is passed
     // in here rather than built inside the repository because only the ViewModel has a Context,
@@ -161,6 +185,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val sessionRepository = StudySessionRepository(database)
     private val offlineDictionary = com.example.data.dictionary.OfflineDictionary(application)
     private val geminiService = GeminiAiService(offlineDictionary)
+
+    /**
+     * Manual update checking. One clock and one lazily built store are shared
+     * between the discovery throttle and the controller's cooldown so both
+     * read the same monotonic base. Nothing here touches SharedPreferences
+     * during ViewModel construction: the store instance is only ever created
+     * when the controller's providers run on Dispatchers.IO.
+     */
+    private val sharedUpdateClock = SystemUpdateClock()
+    private val sharedUpdateStore: UpdateCheckStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SharedPreferencesUpdateCheckStore(application)
+    }
+    private val defaultUpdateCheckController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        UpdateCheckController(
+            discoveryProvider = {
+                UpdateDiscovery(
+                    client = GitHubReleaseClient(),
+                    store = sharedUpdateStore,
+                    clock = sharedUpdateClock,
+                )
+            },
+            storeProvider = { sharedUpdateStore },
+            clock = sharedUpdateClock,
+            scope = viewModelScope,
+        )
+    }
+    private val updateCheckController: UpdateCheckController
+        get() = injectedUpdateCheckController ?: defaultUpdateCheckController
+
+    /** What the settings update-check card can be showing. */
+    val updateCheckState: StateFlow<UpdateCheckUiState>
+        get() = updateCheckController.state
+
+    /** Starts a manual update check, subject to the controller's guards. */
+    fun checkForUpdates() = updateCheckController.checkForUpdates()
 
     /**
      * The app's one audio engine.

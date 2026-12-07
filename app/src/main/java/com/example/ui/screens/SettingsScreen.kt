@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.os.SystemClock
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -36,11 +37,13 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -63,6 +66,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -88,8 +92,13 @@ import com.example.ui.components.SwitchRow
 import com.example.ui.components.rememberNotificationRequest
 import com.example.ui.theme.AppTheme
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.UpdateCheckUiState
 import com.example.util.ContactEmail
 import com.example.util.plural
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,6 +115,24 @@ fun SettingsScreen(
     val soundEffectsEnabled by viewModel.soundEffectsEnabled.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val dueCount by viewModel.dueCount.collectAsStateWithLifecycle()
+    val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+
+    // Presentation-only countdown ticker for the manual-check cooldown. The
+    // controller re-validates the interval against its monotonic clock on
+    // every request; this loop merely redraws the remaining seconds while
+    // this screen is composed and stops when it leaves composition.
+    var cooldownNowElapsed by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val cooldownEndsAt = updateCheckState.cooldownEndsAtElapsedRealtimeMillis
+    LaunchedEffect(cooldownEndsAt) {
+        if (cooldownEndsAt != null) {
+            while (true) {
+                val now = SystemClock.elapsedRealtime()
+                cooldownNowElapsed = now
+                if (now >= cooldownEndsAt) break
+                delay(250)
+            }
+        }
+    }
 
     // Saveable so turning the phone sideways does not silently re-enable a setting the
     // learner just turned off. It is still not persisted across leaving the screen, which
@@ -666,6 +693,141 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.testTag("theme_mode_selector")
                     )
+                }
+            }
+
+            // App updates. Manual check only: the button asks the controller,
+            // which owns the in-flight guard and the 60-second cooldown. This
+            // card only ever shows a version number and release notes — there
+            // is deliberately no download or install affordance here.
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
+                border = androidx.compose.foundation.BorderStroke(1.dp, AppTheme.colors.border),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = null,
+                            tint = AppTheme.colors.primaryAction
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.update_title),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppTheme.colors.textPrimary
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    val statusTextRes = when (updateCheckState.status) {
+                        UpdateCheckUiState.Status.Checking -> R.string.update_checking
+                        UpdateCheckUiState.Status.UpToDate -> R.string.update_up_to_date
+                        UpdateCheckUiState.Status.Failed -> when (updateCheckState.failure) {
+                            UpdateCheckUiState.FailureKind.Network ->
+                                R.string.update_failed_network
+                            UpdateCheckUiState.FailureKind.RateLimited ->
+                                R.string.update_failed_rate_limited
+                            UpdateCheckUiState.FailureKind.ServerError ->
+                                R.string.update_failed_server
+                            UpdateCheckUiState.FailureKind.InvalidRelease ->
+                                R.string.update_failed_invalid_release
+                            else -> R.string.update_failed_unknown
+                        }
+                        else -> null
+                    }
+                    if (statusTextRes != null ||
+                        updateCheckState.status == UpdateCheckUiState.Status.UpdateAvailable) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.testTag("update_check_status")
+                        ) {
+                            if (updateCheckState.status == UpdateCheckUiState.Status.Checking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text(
+                                text = if (updateCheckState.status ==
+                                    UpdateCheckUiState.Status.UpdateAvailable) {
+                                    stringResource(
+                                        R.string.update_available_title,
+                                        updateCheckState.availableVersionName.orEmpty()
+                                    )
+                                } else {
+                                    stringResource(statusTextRes ?: R.string.update_failed_unknown)
+                                },
+                                fontSize = 12.sp,
+                                color = AppTheme.colors.textSecondary,
+                                lineHeight = 17.sp
+                            )
+                        }
+                        if (updateCheckState.status == UpdateCheckUiState.Status.UpdateAvailable) {
+                            val notes = updateCheckState.availableReleaseNotes
+                            if (!notes.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = notes,
+                                    fontSize = 12.sp,
+                                    color = AppTheme.colors.textSecondary,
+                                    lineHeight = 17.sp
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+
+                    updateCheckState.lastSuccessfulCheckMillis?.let { lastChecked ->
+                        Text(
+                            text = stringResource(
+                                R.string.update_last_checked,
+                                remember(lastChecked) {
+                                    SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault())
+                                        .format(Date(lastChecked))
+                                }
+                            ),
+                            fontSize = 12.sp,
+                            color = AppTheme.colors.textSecondary,
+                            lineHeight = 17.sp
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+
+                    val remainingCooldownSeconds = if (cooldownEndsAt == null) {
+                        0L
+                    } else {
+                        val remainingMillis =
+                            (cooldownEndsAt - cooldownNowElapsed).coerceAtLeast(0L)
+                        (remainingMillis + 999L) / 1_000L
+                    }
+                    val isChecking =
+                        updateCheckState.status == UpdateCheckUiState.Status.Checking
+                    Button(
+                        onClick = { viewModel.checkForUpdates() },
+                        enabled = !isChecking && remainingCooldownSeconds <= 0L,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = MinTouchTarget)
+                            .testTag("update_check_button")
+                    ) {
+                        Text(
+                            text = when {
+                                isChecking -> stringResource(R.string.update_checking)
+                                remainingCooldownSeconds > 0L -> stringResource(
+                                    R.string.update_try_again,
+                                    remainingCooldownSeconds
+                                )
+                                else -> stringResource(R.string.update_check_button)
+                            }
+                        )
+                    }
                 }
             }
 
